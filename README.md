@@ -298,3 +298,66 @@ http://localhost:3000/api
 ```
 
 Swagger contains the individual endpoints, request bodies, responses, and authentication requirements, while this README focuses on explaining the application and how to run it locally.
+
+
+# Deploying Relay
+
+Relay is deployed as two pieces:
+
+* **Backend (NestJS) + PostgreSQL** on [Render](https://render.com), defined in `render.yaml`
+* **Frontend (Next.js)** on [Vercel](https://vercel.com)
+
+The backend runs background workers (outbound webhook deliveries and payment emails), so it needs a long-running server and can't run as Vercel serverless functions. The frontend reaches the backend through its `/api/backend/*` proxy route, so no CORS setup is needed.
+
+## 1. Backend on Render
+
+1. Push this repository to GitHub.
+2. In Render, choose **New + → Blueprint** and select the repository. Render reads `render.yaml` and creates the `relay-api` web service and the `relay-db` PostgreSQL database.
+3. Fill in the variables Render asks for. You don't know the Vercel URL yet, so use placeholders such as `https://example.com` for the frontend URLs. Only `STRIPE_SECRET_KEY` has to be real for the API to start.
+4. Deploy. The build runs `prisma migrate deploy`, so the database schema is created automatically.
+5. Note the API URL, e.g. `https://relay-api.onrender.com`. Swagger is at `/api`.
+
+## 2. Frontend on Vercel
+
+1. In Vercel, choose **Add New → Project** and import the repository.
+2. Set **Root Directory** to `frontend`. Vercel detects Next.js automatically.
+3. Add the environment variables:
+
+```env
+BACKEND_API_URL=https://relay-api.onrender.com
+NEXT_PUBLIC_APP_URL=https://your-app.vercel.app
+```
+
+4. Deploy, then note your Vercel URL.
+
+## 3. Connect the two
+
+In Render, update the `relay-api` environment variables with the real Vercel URL:
+
+```env
+FRONTEND_APP_URL=https://your-app.vercel.app
+STRIPE_CONNECT_RETURN_URL=https://your-app.vercel.app/stripe
+STRIPE_CONNECT_REFRESH_URL=https://your-app.vercel.app/stripe
+STRIPE_CHECKOUT_SUCCESS_URL=https://your-app.vercel.app/payments/success?session_id={CHECKOUT_SESSION_ID}
+STRIPE_CHECKOUT_CANCEL_URL=https://your-app.vercel.app/payments/cancel
+```
+
+In Vercel, set `NEXT_PUBLIC_APP_URL` to the same URL and redeploy.
+
+## 4. Stripe webhooks
+
+In production, Stripe calls the backend directly (no `stripe listen`):
+
+1. In the Stripe Dashboard, open **Developers → Webhooks → Add endpoint**.
+2. Endpoint URL: `https://relay-api.onrender.com/stripe/webhooks`
+3. Choose **Events on Connected accounts** (Relay only processes events from connected accounts).
+4. Select `checkout.session.completed`, `checkout.session.expired`, `payment_intent.payment_failed` and `charge.refunded`.
+5. Copy the signing secret into `STRIPE_WEBHOOK_SECRET` on Render.
+
+## 5. Email
+
+`onboarding@resend.dev` can only send to your own Resend account address. To email real customers, verify a domain in Resend and set `EMAIL_FROM` to an address on it.
+
+## Notes
+
+* `render.yaml` uses Render's free plans. Free web services sleep when idle, which pauses the background workers, and free databases expire after 30 days. Switch `relay-api` to `starter` and `relay-db` to a paid plan for real use.
