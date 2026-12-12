@@ -1,249 +1,144 @@
 # Relay
 
-## Live demo
+**Payment requests for businesses, with the operational side handled: webhooks, retries, alerts and an audit trail.**
 
-**[relay-coral-eight.vercel.app](https://relay-coral-eight.vercel.app)** · API docs: [relay-api-1y1j.onrender.com/api](https://relay-api-1y1j.onrender.com/api)
+![Relay](frontend/public/og.png)
 
-Payments run in Stripe test mode. Use the test card `4242 4242 4242 4242`.
+**Live demo:** [relay-coral-eight.vercel.app](https://relay-coral-eight.vercel.app) · **API docs:** [relay-api-1y1j.onrender.com/api](https://relay-api-1y1j.onrender.com/api)
+Stripe test mode: pay with `4242 4242 4242 4242`. See [Try the live demo](#try-the-live-demo).
 
-What does Relay do?
+## What it does
 
-Relay is a full-stack payment SaaS application that helps businesses create, send, track, and manage one-time payment requests from customers.
+A business signs up, gets an isolated workspace and connects its own Stripe account. From there it can create a payment request for a customer, send the link by email, and follow the payment until it settles.
 
-A business owner creates a Relay account and gets an isolated workspace. From that workspace, they can connect their own Stripe account, add customers, create payment requests, and monitor what happens after a payment link is sent.
-
-A typical payment looks like this:
-
-1. The business owner creates a **customer** in Relay.
-2. They create a **payment request** with an amount, currency, and description.
-3. Relay creates a Stripe Checkout session through the business's connected Stripe account.
-4. Relay returns a payment link that can be copied or sent to the customer by email.
-5. The customer opens the link and completes the payment on Stripe Checkout.
-6. Stripe sends a webhook event back to Relay.
-7. Relay verifies the event and updates the payment automatically.
-8. The business owner can see the latest status and full payment timeline from the dashboard.
-
-A payment can move through states such as:
+1. The business creates a **customer** and a **payment request** (amount, currency, description).
+2. Relay creates a Stripe Checkout session on the business's connected Stripe account and returns a payment link.
+3. The link is copied or emailed to the customer, who pays on Stripe Checkout.
+4. Stripe sends a webhook. Relay verifies it, updates the payment and records the event in the payment's timeline.
+5. If the business has its own system, Relay sends it a signed webhook about the change.
 
 ```text
 PENDING → PAID → REFUNDED
-
 PENDING → FAILED
-
 PENDING → EXPIRED
 ```
 
-Relay does more than simply create Stripe Checkout links. It also handles the operational side of payments.
+## Architecture
 
-If a payment fails, Relay can create an alert for the business owner. If the business has its own application, Relay can send signed webhook notifications to that application when a payment changes state.
+```mermaid
+flowchart LR
+    U[Business owner] --> FE[Next.js app<br/>Vercel]
+    C[Customer] --> SC[Stripe Checkout]
+    FE -->|/api/backend proxy| API[NestJS API<br/>Render]
+    API --> DB[(PostgreSQL<br/>Render)]
+    API -->|Connect accounts,<br/>Checkout sessions| ST[Stripe]
+    SC --> ST
+    ST -->|signed webhooks| API
+    API -->|payment link emails| RS[Resend]
+    API -->|signed outbound webhooks| BX[Business's own system]
+```
 
-Failed outbound webhook deliveries are recorded and can be replayed later from the dashboard.
+* The browser only talks to the Next.js app. Its `/api/backend/*` route forwards requests to the API, so the API needs no CORS setup and its URL stays server-side.
+* The API runs two background workers in the same process: one delivers outbound webhooks, the other sends payment-link emails.
 
-Payment links can also be sent directly to customers by email using Resend, with delivery attempts and failures tracked by Relay.
+## Design decisions
 
+**Payments are charged on the business's own Stripe account.** Relay is a Connect platform using Express accounts and direct charges: Checkout sessions are created with the connected account's ID, so the money goes straight to the business and Relay never holds funds.
 
+**Stripe webhooks are the source of truth.** A payment only changes state when a verified Stripe event says so. The signature is checked against the raw request body, events from outside a connected account are rejected, and each event is stored with Stripe's event ID as a unique key, so a redelivered event is recognised and ignored.
 
-## Main features
+**Duplicate requests can't create duplicate payments.** Creating a payment request takes an `Idempotency-Key` header that is unique per workspace. A retried request returns the original payment instead of creating a second Checkout session.
 
-* **Workspace authentication**
-  Each business has its own isolated workspace and data.
+**Outbound webhooks use a durable outbox.** The payment update, the timeline event and the delivery to send are written in one database transaction, together with a snapshot of the destination URL and signing secret at that moment. A worker then delivers it. If the API restarts mid-delivery, the stale attempt is picked up again, and changing the destination later doesn't rewrite where past events were meant to go.
 
-* **Customer management**
-  Create and manage customers before requesting payment.
+**Failures are visible and recoverable.** A failed delivery records the HTTP status and raises an alert. It can be replayed from the dashboard as a new attempt, which keeps the original attempt and who requested the replay. Payment-link emails retry with a delay, and every attempt is kept.
 
-* **Stripe Connect**
-  Connect a business Stripe account to Relay.
+**Outbound webhooks are signed and their destinations are restricted.** Each delivery carries a `Payment-Signature: t=<timestamp>,v1=<HMAC-SHA256>` header. Destination URLs must resolve to public addresses, which blocks requests to internal networks (SSRF). Signing secrets are stored encrypted with AES-256-GCM.
 
-* **Payment requests**
-  Generate one-time Stripe Checkout payment links.
+**Workspaces are isolated.** Every query is scoped to the caller's workspace, and an end-to-end test suite checks that one workspace can't read or change another's data. Passwords are hashed with bcrypt and session tokens are stored only as hashes.
 
-* **Email delivery**
-  Send payment links directly to customers.
+**The API runs on Render, not on Vercel.** The background workers need a long-running process, which serverless functions don't provide. The frontend is a good fit for Vercel; the API is not.
 
-* **Payment tracking**
-  Track `PENDING`, `PAID`, `FAILED`, `EXPIRED`, and `REFUNDED` payments.
+## Features
 
-* **Payment timeline**
-  View the Stripe events that caused each payment status change.
-
-* **Operational alerts**
-  Surface failed payments and webhook deliveries.
-
-* **Outbound webhooks**
-  Notify another application when a payment changes state.
-
-* **Webhook replay**
-  Retry failed webhook deliveries without changing the original payment event.
-
-* **Idempotency and event deduplication**
-  Protect against duplicate payment creation and repeated Stripe events.
-
-
-
-
-
-The **Next.js frontend** provides the dashboard and public payment pages.
-
-The **NestJS backend** contains the business logic for authentication, customers, payments, Stripe Connect, emails, alerts, and webhooks.
-
-**PostgreSQL** stores workspace, customer, payment, event, alert, and delivery data, while **Prisma** provides database access.
-
-**Stripe** handles account connection and card payments, while **Resend** is used to send payment links by email.
-
-
+* Workspace sign-up and authentication
+* Customers and one-time payment requests
+* Stripe Connect onboarding and Stripe Checkout payment links
+* Payment-link emails through Resend, with retries and delivery history
+* Payment status tracking and an event timeline per payment
+* Outbound webhooks with delivery history and replay
+* Operational alerts for failed payments and failed webhook deliveries
+* Swagger / OpenAPI documentation
 
 ## Tech stack
 
-### Backend
+| Area | Technology |
+|---|---|
+| Backend | NestJS, TypeScript |
+| Database | PostgreSQL, Prisma |
+| Frontend | Next.js, React, TypeScript, Tailwind CSS |
+| Payments | Stripe Connect, Stripe Checkout, Stripe webhooks |
+| Email | Resend |
+| Testing | Jest, Supertest |
+| Hosting | Vercel (frontend), Render (API and database) |
 
-* NestJS
-* TypeScript
-* Prisma
-* PostgreSQL
+## Running locally
 
-### Frontend
+**Requirements:** Node.js, PostgreSQL, the Stripe CLI and a Stripe test account. A Resend account is only needed to send emails.
 
-* Next.js
-* React
-* TypeScript
-* Tailwind CSS
-
-### Integrations
-
-* Stripe Connect
-* Stripe Checkout
-* Stripe Webhooks
-* Resend 
-
-### Testing & documentation
-
-* Jest
-* Supertest
-* Swagger / OpenAPI
-
-
-
-# Running Relay locally
-
-## Requirements
-
-Install:
-
-* Node.js
-* PostgreSQL
-* Stripe CLI
-
-You also need:
-
-* a Stripe test account
-* a Resend account if you want to test email delivery
-
-
-## 1. Install the backend
+### 1. Backend
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/MohamedLamineTbal/relay.git
 cd relay
 npm install
-```
-
-Create your environment file:
-
-```bash
 cp .env.example .env
 ```
 
-Configure at least:
+Set at least these values in `.env`:
 
 ```env
 DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/payment_saas"
-
 PORT=3000
 FRONTEND_APP_URL="http://localhost:3001"
 
 STRIPE_SECRET_KEY="sk_test_..."
 STRIPE_WEBHOOK_SECRET="whsec_..."
-
 STRIPE_CONNECT_RETURN_URL="http://localhost:3001/stripe"
 STRIPE_CONNECT_REFRESH_URL="http://localhost:3001/stripe"
-
 STRIPE_CHECKOUT_SUCCESS_URL="http://localhost:3001/payments/success?session_id={CHECKOUT_SESSION_ID}"
 STRIPE_CHECKOUT_CANCEL_URL="http://localhost:3001/payments/cancel"
-```
 
-Email delivery is optional:
+WEBHOOK_SECRET_ENCRYPTION_KEY="a-long-random-value"
 
-```env
+# Optional, for emails
 RESEND_API_KEY="re_..."
 EMAIL_FROM="Relay <onboarding@resend.dev>"
 ```
 
-
-
-## 2. Prepare the database
-
-Create a PostgreSQL database called:
-
-```text
-payment_saas
-```
-
-Then run:
+Create the `payment_saas` database, then:
 
 ```bash
 npx prisma generate
 npx prisma migrate deploy
-```
-
-
-
-## 3. Start the backend
-
-```bash
 npm run start:dev
 ```
 
-The API will run on:
+The API runs on http://localhost:3000, with Swagger at http://localhost:3000/api.
 
-```text
-http://localhost:3000
-```
+### 2. Stripe webhooks
 
-Swagger documentation is available at:
-
-```text
-http://localhost:3000/api
-```
-
-
-## 4. Start Stripe webhooks
-
-Open another terminal:
+In another terminal:
 
 ```bash
 npm run stripe:listen
 ```
 
-Stripe CLI will print a webhook signing secret:
+Copy the `whsec_...` secret it prints into `STRIPE_WEBHOOK_SECRET` and restart the backend. Keep the listener running: it forwards Stripe events to your local API.
 
-```text
-whsec_...
-```
+### 3. Frontend
 
-Copy it into your `.env` file:
-
-```env
-STRIPE_WEBHOOK_SECRET="whsec_..."
-```
-
-Restart the backend after changing the value.
-
-Keep the Stripe listener running while testing payments locally. Stripe cannot send webhook events directly to localhost, so the listener forwards them to the Relay backend.
-
-
-## 5. Start the frontend
-
-Open another terminal:
+In another terminal:
 
 ```bash
 cd frontend
@@ -252,60 +147,32 @@ cp .env.example .env.local
 npm run dev
 ```
 
-The frontend runs on:
-
-```text
-http://localhost:3001
-```
-
-
-## Try the complete flow
-
-Once PostgreSQL, the backend, the frontend, and the Stripe listener are running:
-
-1. Create a Relay account.
-2. Connect a Stripe test account.
-3. Add a customer.
-4. Create a payment request.
-5. Open the generated payment link.
-6. Complete the payment using Stripe test mode.
-7. Return to Relay.
-8. Check the updated payment status and event timeline.
-
-
+The app runs on http://localhost:3001.
 
 ## Testing
 
-Run backend tests:
-
 ```bash
-npm test
+npm test            # unit tests
+npm run test:e2e    # end-to-end tests
+npm run test:cov    # coverage
 ```
 
-Run end-to-end tests:
+The end-to-end suite covers authentication, workspace isolation, checkout, Stripe webhook handling, the payment timeline, email retries, outbound webhook deliveries and the frontend-to-backend proxy.
 
-```bash
-npm run test:e2e
-```
+## Try the live demo
 
-Run test coverage:
+1. Open [relay-coral-eight.vercel.app](https://relay-coral-eight.vercel.app) and create an account.
+2. Go to **Integrations → Stripe** and connect a Stripe test account, using Stripe's test data and the SMS code `000000`.
+3. Add a customer, create a payment request and open the payment link.
+4. Pay with `4242 4242 4242 4242`, any future expiry date and any CVC.
+5. Back in Relay, the payment shows as **PAID** with its event timeline.
 
-```bash
-npm run test:cov
-```
+## Deployment
 
+The frontend is deployed on Vercel from the `frontend` folder. The API and PostgreSQL run on Render, defined in [`render.yaml`](render.yaml), which also runs the database migrations on each deploy. Stripe sends webhooks for connected accounts to `/stripe/webhooks`.
 
-## API documentation
+## Known limitations
 
-When the backend is running, detailed API documentation is available through Swagger:
-
-```text
-http://localhost:3000/api
-```
-
-Swagger contains the individual endpoints, request bodies, responses, and authentication requirements, while this README focuses on explaining the application and how to run it locally.
-
-
-# Deployment
-
-The frontend is deployed on Vercel and the backend and PostgreSQL database on Render (see `render.yaml`).
+* **Free hosting plans.** The API sleeps when idle, so the first request can take up to a minute and the background workers pause while it sleeps. The free database expires after 30 days.
+* **Test mode only.** The demo uses Stripe test keys, and emails can only be delivered to the Resend account owner until a sending domain is verified.
+* **Workers run inside the API.** That keeps a single service to deploy, but scaling the API to several instances would also run several workers. Deliveries are claimed in the database, so this is safe, but a separate worker service would scale more cleanly.
