@@ -4,7 +4,16 @@
 
 **[relay-coral-eight.vercel.app](https://relay-coral-eight.vercel.app)** · API docs: [relay-api-1y1j.onrender.com/api](https://relay-api-1y1j.onrender.com/api)
 
-Payments run in Stripe test mode. Use the test card `4242 4242 4242 4242`.
+### How to test it
+
+1. Open the app and create an account.
+2. Go to **Integrations → Stripe** and connect a Stripe test account (use Stripe's test data and the SMS code `000000`).
+3. Add a customer.
+4. Create a payment request and open the payment link.
+5. Pay with the test card `4242 4242 4242 4242`, any future expiry date and any CVC.
+6. Back in Relay, the payment shows as **PAID** with its event timeline.
+
+Payments run in Stripe test mode, so no real money moves. The API is on a free plan, so the first request can take up to a minute.
 
 What does Relay do?
 
