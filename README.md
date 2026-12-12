@@ -1,5 +1,16 @@
 # Relay
 
+## Live demo
+
+Relay is deployed and you can try it here:
+
+**👉 [relay-coral-eight.vercel.app](https://relay-coral-eight.vercel.app)**
+
+* **API documentation (Swagger):** [relay-api-1y1j.onrender.com/api](https://relay-api-1y1j.onrender.com/api)
+* **Hosting:** the frontend runs on Vercel, the API and PostgreSQL database on Render.
+* **Test mode:** payments use Stripe test mode, so no real money moves. Pay with the test card `4242 4242 4242 4242`, any future expiry date and any CVC.
+* **First load:** the API runs on Render's free plan and sleeps when idle, so the first request can take up to a minute.
+
 What does Relay do?
 
 Relay is a full-stack payment SaaS application that helps businesses create, send, track, and manage one-time payment requests from customers.
